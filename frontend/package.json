@@ -1,6 +1,6 @@
 {
-  "name": "frontend",
-  "private": true,
+  "name": "nexus-graphrag-frontend",
+  "description": "OSINT Knowledge Graph Analysis Platform - Interactive 3D visualization with AI-powered intelligence analysis",
   "version": "0.0.0",
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "framer-motion": "^12.23.25",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-force-graph-2d": "^1.29.0",

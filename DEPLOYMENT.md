@@ -22,8 +22,8 @@ sudo apt install python3-pip python3-venv nginx -y
 #### 2. Clone Repository
 ```bash
 cd /var/www
-sudo git clone https://github.com/prutxvi/GraphMind.git
-cd GraphMind/backend
+sudo git clone https://github.com/prutxvi/Nexus-GraphRAG.git
+cd Nexus-GraphRAG/backend
 sudo chown -R $USER:$USER .
 ```
 
@@ -49,15 +49,15 @@ sudo nano /etc/systemd/system/graphmind-backend.service
 Add:
 ```ini
 [Unit]
-Description=GraphMind Backend Service
+Description=Nexus-GraphRAG Backend Service
 After=network.target
 
 [Service]
 Type=notify
 User=www-data
-WorkingDirectory=/var/www/GraphMind/backend
-Environment="PATH=/var/www/GraphMind/backend/venv/bin"
-ExecStart=/var/www/GraphMind/backend/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+WorkingDirectory=/var/www/Nexus-GraphRAG/backend
+Environment="PATH=/var/www/Nexus-GraphRAG/backend/venv/bin"
+ExecStart=/var/www/Nexus-GraphRAG/backend/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
 Restart=on-failure
 RestartSec=10
 
@@ -68,9 +68,9 @@ WantedBy=multi-user.target
 #### 6. Start Service
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable graphmind-backend
-sudo systemctl start graphmind-backend
-sudo systemctl status graphmind-backend
+sudo systemctl enable nexus-graphrag-backend
+sudo systemctl start nexus-graphrag-backend
+sudo systemctl status nexus-graphrag-backend
 ```
 
 ### Option 2: Docker
@@ -90,12 +90,12 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 #### Build & Run
 ```bash
-docker build -t graphmind-backend .
+docker build -t nexus-graphrag-backend .
 docker run -d \
   -p 8000:8000 \
   -e NVIDIA_API_KEY=your_key \
-  --name graphmind-backend \
-  graphmind-backend
+  --name nexus-graphrag-backend \
+  nexus-graphrag-backend
 ```
 
 ## 🎨 Frontend Deployment
@@ -104,19 +104,19 @@ docker run -d \
 
 #### 1. Build Frontend
 ```bash
-cd /var/www/GraphMind/frontend
+cd /var/www/Nexus-GraphRAG/frontend
 npm install
 npm run build
 ```
 
 #### 2. Configure Nginx
 ```bash
-sudo nano /etc/nginx/sites-available/graphmind
+sudo nano /etc/nginx/sites-available/nexus-graphrag
 ```
 
 Add:
 ```nginx
-upstream graphmind_backend {
+upstream nexus_backend {
     server 127.0.0.1:8000;
 }
 
@@ -136,7 +136,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
 
     # Static frontend
-    root /var/www/GraphMind/frontend/dist;
+    root /var/www/Nexus-GraphRAG/frontend/dist;
     index index.html;
 
     # Frontend routing
@@ -146,7 +146,7 @@ server {
 
     # Backend API proxy
     location /api/ {
-        proxy_pass http://graphmind_backend/;
+        proxy_pass http://nexus_backend/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -155,7 +155,7 @@ server {
 
     # WebSocket support (if needed)
     location /ws {
-        proxy_pass http://graphmind_backend;
+        proxy_pass http://nexus_backend;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -165,7 +165,7 @@ server {
 
 #### 3. Enable Site
 ```bash
-sudo ln -s /etc/nginx/sites-available/graphmind /etc/nginx/sites-enabled/
+sudo ln -s /etc/nginx/sites-available/nexus-graphrag /etc/nginx/sites-enabled/
 sudo nginx -t
 sudo systemctl reload nginx
 ```
@@ -206,7 +206,7 @@ app.add_middleware(
 
 ### Backend Logs
 ```bash
-sudo journalctl -u graphmind-backend -f
+sudo journalctl -u nexus-graphrag-backend -f
 ```
 
 ### Nginx Logs
@@ -227,13 +227,13 @@ sentry_init("your-sentry-dsn")
 
 ### Update Application
 ```bash
-cd /var/www/GraphMind
+cd /var/www/Nexus-GraphRAG
 git pull origin main
 
 cd backend
 source venv/bin/activate
 pip install -r requirements.txt
-sudo systemctl restart graphmind-backend
+sudo systemctl restart nexus-graphrag-backend
 
 cd ../frontend
 npm install
@@ -251,9 +251,9 @@ npm run build
 ### Service Won't Start
 ```bash
 # Check logs
-sudo journalctl -u graphmind-backend -n 50
+sudo journalctl -u nexus-graphrag-backend -n 50
 # Verify virtual environment
-source /var/www/GraphMind/backend/venv/bin/activate
+source /var/www/Nexus-GraphRAG/backend/venv/bin/activate
 python -c "import fastapi; print('OK')"
 ```
 
@@ -262,7 +262,7 @@ python -c "import fastapi; print('OK')"
 - Check browser console for exact error message
 
 ### 502 Bad Gateway
-- Verify backend is running: `systemctl status graphmind-backend`
+- Verify backend is running: `systemctl status nexus-graphrag-backend`
 - Check Nginx upstream configuration
 - Review Nginx error logs
 

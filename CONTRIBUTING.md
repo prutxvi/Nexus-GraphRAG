@@ -1,6 +1,6 @@
-# Contributing to GraphMind
+# Contributing to Nexus-GraphRAG
 
-Thank you for your interest in contributing to GraphMind! We welcome contributions from the community. This document provides guidelines and instructions for getting started.
+Thank you for your interest in contributing to Nexus-GraphRAG! We welcome contributions from the community. This document provides guidelines and instructions for getting started.
 
 ## 📋 Code of Conduct
 
@@ -40,8 +40,8 @@ Want to suggest a new feature? Open an issue with:
 
 ### 1. Fork & Clone
 ```bash
-git clone https://github.com/prutxvi/GraphMind.git
-cd GraphMind
+git clone https://github.com/prutxvi/Nexus-GraphRAG.git
+cd Nexus-GraphRAG
 git checkout -b feature/your-feature-name
 ```
 

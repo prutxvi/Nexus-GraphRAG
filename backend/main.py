@@ -4,20 +4,34 @@ import json
 import networkx as nx
 import os
 import re
+import asyncio
 from dotenv import load_dotenv
 from openai import OpenAI
 from pypdf import PdfReader
+from networkx import shortest_path, NetworkXNoPath
+
+# --- RAG IMPORTS ---
+import chromadb
+from chromadb.utils import embedding_functions
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 load_dotenv()
 api_key = os.getenv("NVIDIA_API_KEY")
 
-if not api_key:
-    print("⚠️ WARNING: NVIDIA_API_KEY not found in .env file!")
-
+# 2. Initialize OpenAI Client
 client = OpenAI(
     base_url="https://integrate.api.nvidia.com/v1",
     api_key=api_key
 )
+
+# --- CONFIGURATION ---
+FAST_MODEL = "meta/llama-3.1-8b-instruct" 
+SMART_MODEL = "meta/llama-3.1-70b-instruct" # Keeping 70B for intelligence, but limiting tokens for speed
+
+# 3. Initialize Vector Database
+chroma_client = chromadb.Client()
+embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
+collection = chroma_client.get_or_create_collection(name="case_files", embedding_function=embed_fn)
 
 app = FastAPI()
 
@@ -32,195 +46,193 @@ app.add_middleware(
 G = nx.Graph()
 raw_data = {"nodes": [], "links": []}
 
-try:
-    with open("data.json", "r") as f:
-        raw_data = json.load(f)
-    for node in raw_data["nodes"]:
-        G.add_node(node["id"], group=node["group"], type=node["type"])
-    for link in raw_data["links"]:
-        G.add_edge(link["source"], link["target"], relation=link["value"])
-    print(f"✅ Graph Loaded! {G.number_of_nodes()} Nodes.")
-except:
-    print("ℹ️ Starting with empty graph.")
-
+# --- HELPER FUNCTIONS ---
 def extract_content(response):
     try:
-        if isinstance(response, list):
-            if len(response) == 0: return ""
-            return extract_content(response[0])
         if hasattr(response, 'choices'):
             return response.choices[0].message.content
-        if isinstance(response, dict):
-            if 'choices' in response: return extract_content(response['choices'])
-            if 'message' in response: return response['message']['content']
         return str(response)
     except:
         return ""
 
 def find_json(text):
     try:
-        start_index = text.find('{')
-        if start_index == -1: return None
-        end_index = text.rfind('}')
-        if end_index == -1: return None
-        return text[start_index : end_index + 1]
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+        match = re.search(r"``````", text, re.DOTALL | re.IGNORECASE)
+        if match: return match.group(1)
+        start = text.find('{')
+        end = text.rfind('}')
+        if start != -1 and end != -1: return text[start : end + 1]
+        return None
     except:
         return None
+
+# --- CORE LOGIC ---
+
+async def process_vectors(full_text, filename):
+    """Task 1: Save text to memory"""
+    if not collection: return
+    try:
+        print(f"⚡ VECTORIZING {filename}...")
+        text_splitter = RecursiveCharacterTextSplitter(chunk_size=1200, chunk_overlap=100)
+        chunks = text_splitter.split_text(full_text)
+        ids = [f"{filename}_id_{i}" for i in range(len(chunks))]
+        collection.add(documents=chunks, ids=ids)
+        print(f"💾 MEMORY STORED: {len(chunks)} fragments.")
+    except Exception as e:
+        print(f"Vector Error: {e}")
+
+async def extract_chunk_graph(chunk_text, chunk_id):
+    """Helper: Extract graph from a single text chunk"""
+    try:
+        system_prompt = (
+            "You are a Forensic Information Extractor. "
+            "Identify key Entities (People, Organizations, Locations, Events) and their Relationships. "
+            "Return STRICT JSON: "
+            '{"nodes": [{"id": "Name", "group": "Type"}], "links": [{"source": "Name", "target": "Name", "value": "rel"}]}'
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Extract from:\n{chunk_text}\n\nJSON Output:"}
+        ]
+        loop = asyncio.get_event_loop()
+        completion = await loop.run_in_executor(None, lambda: client.chat.completions.create(
+            model=FAST_MODEL, messages=messages, temperature=0.1, max_tokens=2000
+        ))
+        return find_json(extract_content(completion))
+    except Exception as e:
+        print(f"Chunk {chunk_id} failed: {e}")
+        return None
+
+async def process_full_graph(full_text):
+    """Task 2: Recursive Graph Extraction"""
+    print("⚡ STARTING FULL-CONTEXT GRAPH EXTRACTION...")
+    
+    # Process up to 5 chunks (75k chars)
+    chunk_size = 15000
+    chunks = [full_text[i:i+chunk_size] for i in range(0, len(full_text), chunk_size)]
+    max_chunks = 5 
+    processing_chunks = chunks[:max_chunks]
+    
+    print(f"📊 PROCESSING {len(processing_chunks)} CHUNKS IN PARALLEL...")
+    
+    tasks = [extract_chunk_graph(chunk, i) for i, chunk in enumerate(processing_chunks)]
+    results = await asyncio.gather(*tasks)
+    
+    # Merge results
+    merged_nodes = {}
+    merged_links = []
+    
+    for res_json in results:
+        if not res_json: continue
+        try:
+            data = json.loads(res_json)
+            for node in data.get("nodes", []):
+                nid = node["id"].strip()
+                if nid: merged_nodes[nid] = node 
+            for link in data.get("links", []):
+                merged_links.append(link)
+        except: pass
+        
+    return {"nodes": list(merged_nodes.values()), "links": merged_links}
+
+# --- API ENDPOINTS ---
 
 @app.get("/graph-data")
 def get_graph():
     return raw_data
-
-# NEW: Detect which node the question is about
-def detect_relevant_node(user_message, graph_nodes):
-    """
-    Finds the most relevant node based on the user's question.
-    Returns node_id or None.
-    """
-    user_lower = user_message.lower()
-    
-    # Direct match: Check if any node ID appears in the question
-    for node in graph_nodes:
-        node_id = node["id"]
-        if node_id.lower() in user_lower:
-            return node_id
-    
-    # Partial match: Check if keywords match
-    for node in graph_nodes:
-        node_id_words = node["id"].lower().split()
-        for word in node_id_words:
-            if len(word) > 3 and word in user_lower:
-                return node["id"]
-    
-    return None
 
 @app.post("/chat")
 async def chat_with_graph(request: Request):
     try:
         data = await request.json()
         user_message = data.get("message", "")
-        node_id = data.get("node_id")
-    except:
-        return {"reply": "Error: Invalid JSON."}
+        selected_nodes = data.get("selected_nodes", [])
+        
+        graph_context = []
+        if selected_nodes:
+            graph_context.append(f"FOCUS: {', '.join(selected_nodes)}")
+            if len(selected_nodes) >= 2:
+                try:
+                    path = shortest_path(G, source=selected_nodes[0], target=selected_nodes[1])
+                    graph_context.append(f"PATH: {' -> '.join(path)}")
+                except: pass
+            for node in selected_nodes:
+                if node in G:
+                    neighbors = list(G.neighbors(node))[:5] 
+                    graph_context.append(f"{node} links: {', '.join(neighbors)}")
+        
+        graph_context_str = "\n".join(graph_context)
+        
+        evidence = ""
+        if collection:
+            try:
+                results = collection.query(query_texts=[f"{user_message} {' '.join(selected_nodes)}"], n_results=3)
+                if results['documents']: evidence = "\n".join(results['documents'][0])
+            except: pass
 
-    # Auto-detect node if not provided
-    detected_node = None
-    if not node_id:
-        detected_node = detect_relevant_node(user_message, raw_data["nodes"])
-        if detected_node:
-            node_id = detected_node
+        # --- NEW SMARTER PROMPT ---
+        system_prompt = (
+            "You are NEXUS, a Senior Intelligence Analyst. "
+            "Your goal is to provide clear, high-level summaries based on the evidence. "
+            "INSTRUCTIONS: "
+            "1. If the user asks 'What is this case?', summarize the Document Evidence immediately. Do not list nodes/edges. "
+            "2. Keep answers under 3-4 sentences unless asked for detail. "
+            "3. Focus on the 'Big Picture' (Crimes, Key Players, Outcomes). "
+            "4. Do not output JSON or technical graph structures in your text reply."
+        )
 
-    context_text = ""
-    if node_id and node_id in G:
-        neighbors = []
-        for neighbor in G.neighbors(node_id):
-            edge_data = G.get_edge_data(node_id, neighbor)
-            relation = edge_data.get("relation", "connected_to")
-            neighbors.append(f"- {node_id} {relation} {neighbor}")
-        context_text = f"Focus Node: {node_id}\nConnections:\n" + "\n".join(neighbors)
-    else:
-        # Provide richer context when no node is selected
-        node_list = [f"{n['id']} ({n['group']})" for n in raw_data["nodes"][:20]]
-        context_text = f"Graph has {G.number_of_nodes()} nodes and {G.number_of_edges()} edges.\nSample nodes: {', '.join(node_list)}"
+        user_prompt = f"EVIDENCE:\n{evidence}\n\nGRAPH:\n{graph_context_str}\n\nQUERY: {user_message}"
 
-    system_prompt = "You are GraphMind. Answer based strictly on the Context provided. Be concise and accurate."
-    prompt = f"Context:\n{context_text}\n\nUser Question: {user_message}"
-
-    try:
         completion = client.chat.completions.create(
-            model="nvidia/llama-3.3-nemotron-super-49b-v1.5",
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
-            temperature=0.6,
-            max_tokens=300
+            model=SMART_MODEL,
+            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.3, 
+            max_tokens=300 # Reduced tokens for faster speed
         )
         
-        raw_reply = extract_content(completion)
-        
-        # Extract thinking process if present
-        thinking = ""
-        reply = raw_reply
-        think_match = re.search(r'<think>(.*?)</think>', raw_reply, flags=re.DOTALL)
-        if think_match:
-            thinking = think_match.group(1).strip()
-            reply = re.sub(r'<think>.*?</think>', '', raw_reply, flags=re.DOTALL).strip()
-        
-        return {
-            "reply": reply,
-            "thinking": thinking,
-            "focused_node": detected_node  # Tell frontend which node to focus on
-        }
+        reply = extract_content(completion).replace("<think>", "").replace("</think>", "").strip()
+        highlight_ids = [node for node in G.nodes() if node.lower() in reply.lower()]
+        return {"reply": reply, "related_nodes": highlight_ids}
 
     except Exception as e:
-        return {"reply": f"Error connecting to AI: {str(e)}", "thinking": "", "focused_node": None}
+        return {"reply": f"ERROR: {str(e)}"}
 
 @app.post("/upload-pdf")
 async def upload_pdf(file: UploadFile = File(...)):
+    global G, raw_data
     try:
+        print(f"📥 INGESTING: {file.filename}...")
         reader = PdfReader(file.file)
-        text = ""
-        for i in range(min(2, len(reader.pages))):
-            text += reader.pages[i].extract_text() or ""
+        full_text = "".join([page.extract_text() or "" for page in reader.pages])
         
-        text = text.strip()
-        if not text:
-            return {"status": "error", "message": "No text found in PDF."}
+        graph_data, _ = await asyncio.gather(process_full_graph(full_text), process_vectors(full_text, file.filename))
 
-        print(f"📄 Text Read ({len(text)} chars). Sending to AI...")
-
-        system_prompt = """
-        You are a strict JSON API.
-        Task: Extract knowledge graph from text.
-        Constraint 1: Output ONLY valid JSON.
-        Constraint 2: Do NOT output <think> tags.
-        Constraint 3: Do NOT explain anything.
-        Format:
-        {
-            "nodes": [{"id": "Name", "group": "Type", "type": "Type"}],
-            "links": [{"source": "Name", "target": "Name", "value": "Relation"}]
-        }
-        """
+        # --- DEDUPLICATION FIX ---
+        existing_ids = set(node["id"] for node in raw_data["nodes"])
         
-        completion = client.chat.completions.create(
-            model="nvidia/llama-3.3-nemotron-super-49b-v1.5",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"Text: {text[:3000]}"}
-            ],
-            temperature=0.1,
-            max_tokens=2048
-        )
-
-        ai_response = extract_content(completion)
-        ai_response = re.sub(r'<think>.*?</think>', '', ai_response, flags=re.DOTALL).strip()
-        clean_json_str = find_json(ai_response)
-        
-        if not clean_json_str:
-             print(f"❌ Failed. Raw Output: {ai_response[:200]}...")
-             return {"status": "error", "message": "AI response was incomplete."}
-
-        print(f"🤖 JSON Found: {clean_json_str[:50]}...")
-
-        try:
-            new_data = json.loads(clean_json_str)
-        except json.JSONDecodeError as e:
-            print(f"❌ JSON Error: {e}")
-            return {"status": "error", "message": "AI returned invalid JSON."}
-
         count = 0
-        for node in new_data.get("nodes", []):
-            if node["id"] not in G:
-                G.add_node(node["id"], group=node["group"], type=node["type"])
-                if not any(n["id"] == node["id"] for n in raw_data["nodes"]):
-                    raw_data["nodes"].append(node)
-                    count += 1
+        for node in graph_data.get("nodes", []):
+            nid = node["id"].strip()
+            
+            if nid not in existing_ids: 
+                existing_ids.add(nid) 
+                
+                grp = node.get("group", "Unknown")
+                if any(k in nid.lower() for k in ["fraud", "illegal", "risk", "bank", "scam"]): grp = "Risk"
+                elif any(k in nid.lower() for k in ["inc", "llc", "corp"]): grp = "Company"
+                
+                G.add_node(nid, group=grp)
+                raw_data["nodes"].append({"id": nid, "group": grp})
+                count += 1
 
-        for link in new_data.get("links", []):
-            G.add_edge(link["source"], link["target"], relation=link["value"])
-            raw_data["links"].append(link)
+        for link in graph_data.get("links", []):
+            if link["source"] in existing_ids and link["target"] in existing_ids:
+                G.add_edge(link["source"], link["target"], relation=link.get("value", "related"))
+                raw_data["links"].append(link)
 
-        print(f"✅ Success! Added {count} nodes.")
-        return {"status": "success", "new_nodes": count}
-
+        print(f"✅ GRAPH UPDATED: {count} unique entities added.")
+        return {"status": "success", "nodes_extracted": count}
     except Exception as e:
-        print(f"❌ Error: {e}")
+        print(f"Upload Error: {e}")
         return {"status": "error", "message": str(e)}

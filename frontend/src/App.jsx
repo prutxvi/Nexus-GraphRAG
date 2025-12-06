@@ -1,35 +1,86 @@
-import { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ForceGraph3D from 'react-force-graph-3d';
 import ReactMarkdown from 'react-markdown';
+import { motion, AnimatePresence } from 'framer-motion';
+
+const styles = {
+  glass: {
+    background: 'rgba(10, 15, 30, 0.75)', 
+    backdropFilter: 'blur(16px)',
+    border: '1px solid rgba(5, 217, 232, 0.3)',
+    boxShadow: '0 0 40px rgba(5, 217, 232, 0.1)',
+  },
+  glowText: {
+    textShadow: '0 0 12px rgba(5, 217, 232, 0.9)',
+  },
+  terminalFont: {
+    fontFamily: "'Share Tech Mono', monospace",
+  }
+};
 
 function App() {
   const [graphData, setGraphData] = useState({ nodes: [], links: [] });
-  const [selectedNode, setSelectedNode] = useState(null);
+  const [selectedNodes, setSelectedNodes] = useState(new Set());
+  const [aiHighlights, setAiHighlights] = useState(new Set());
+  const [hoverNode, setHoverNode] = useState(null); 
   const [chatMessage, setChatMessage] = useState("");
   const [chatHistory, setChatHistory] = useState([
-    { sender: "System", text: "✅ **System Online.** Upload a PDF to visualize knowledge.", thought: null }
+    { sender: "SYSTEM", text: "BOOT SEQUENCE INITIATED..." },
+    { sender: "SYSTEM", text: "AWAITING NEURAL LINK..." }
   ]);
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
-  const [expandedThoughts, setExpandedThoughts] = useState({});
   
   const fgRef = useRef();
   const chatEndRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  const fetchGraph = () => {
+  useEffect(() => {
     fetch('http://127.0.0.1:8000/graph-data')
       .then(res => res.json())
       .then(data => setGraphData(data))
-      .catch(err => console.error(err));
+      .catch(console.error);
+  }, []);
+
+  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chatHistory]);
+
+  const getNodeColor = (node) => {
+    if (selectedNodes.has(node.id)) return '#00FF00'; 
+    if (aiHighlights.has(node.id)) return '#FFD700'; 
+
+    if (selectedNodes.size > 0 || aiHighlights.size > 0) {
+        if (node.group === 'Risk') return 'rgba(255, 42, 109, 0.3)'; 
+        return 'rgba(119, 0, 255, 0.3)'; 
+    }
+    if (node.group === 'Risk') return '#FF2A6D'; 
+    if (node.group === 'Person') return '#05D9E8'; 
+    return '#7700FF'; 
   };
 
-  useEffect(() => { fetchGraph(); }, []);
-  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chatHistory, isLoading]);
+  const handleNodeClick = (node, event) => {
+    const newSelection = new Set(selectedNodes);
+    if (event.ctrlKey || event.metaKey) {
+      newSelection.has(node.id) ? newSelection.delete(node.id) : newSelection.add(node.id);
+    } else {
+      newSelection.clear();
+      newSelection.add(node.id);
+    }
+    setSelectedNodes(newSelection);
+    setAiHighlights(new Set());
+    
+    if (newSelection.size === 1 && !event.ctrlKey) {
+        const distRatio = 1 + 50/Math.hypot(node.x, node.y, node.z);
+        fgRef.current.cameraPosition(
+            { x: node.x * distRatio, y: node.y * distRatio, z: node.z * distRatio },
+            node,
+            2000
+        );
+    }
+  };
 
   const handleChat = async () => {
     if (!chatMessage.trim()) return;
-    const newHistory = [...chatHistory, { sender: "User", text: chatMessage, thought: null }];
+    const newHistory = [...chatHistory, { sender: "USER", text: chatMessage }];
     setChatHistory(newHistory);
     setChatMessage("");
     setIsLoading(true);
@@ -38,23 +89,13 @@ function App() {
       const res = await fetch('http://127.0.0.1:8000/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: chatMessage, node_id: selectedNode ? String(selectedNode.id) : null })
+        body: JSON.stringify({ message: chatMessage, selected_nodes: Array.from(selectedNodes) })
       });
       const data = await res.json();
-      
-      let thought = null;
-      let answer = data.reply;
-      const thinkMatch = data.reply.match(/<think>([\s\S]*?)<\/think>/);
-      if (thinkMatch) {
-        thought = thinkMatch[1].trim();
-        answer = data.reply.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-      }
-      if (!answer) answer = "Analysis complete.";
-
-      setChatHistory(prev => [...prev, { sender: "AI", text: answer, thought: thought }]);
-    } catch (err) {
-      console.error(err); 
-      setChatHistory(prev => [...prev, { sender: "System", text: "Connection Failed.", thought: null }]);
+      if (data.related_nodes) setAiHighlights(new Set(data.related_nodes));
+      setChatHistory(prev => [...prev, { sender: "AI", text: data.reply }]);
+    } catch (e) {
+      setChatHistory(prev => [...prev, { sender: "SYSTEM", text: "❌ UPLINK FAILED." }]);
     }
     setIsLoading(false);
   };
@@ -62,132 +103,158 @@ function App() {
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-
     setIsUploading(true);
-    setChatHistory(prev => [...prev, { sender: "System", text: `📄 **Processing ${file.name}...** Please wait.` }]);
-
+    setChatHistory(prev => [...prev, { sender: "SYSTEM", text: `📥 DECRYPTING: ${file.name}...` }]);
+    
     const formData = new FormData();
     formData.append("file", file);
 
     try {
-      const res = await fetch('http://127.0.0.1:8000/upload-pdf', {
-        method: 'POST',
-        body: formData
-      });
+      const res = await fetch('http://127.0.0.1:8000/upload-pdf', { method: 'POST', body: formData });
       const data = await res.json();
-
       if (data.status === "success") {
-        setChatHistory(prev => [...prev, { sender: "System", text: `✅ **Success!** Mapped ${data.new_nodes} new concepts from PDF.` }]);
-        fetchGraph(); 
+        setChatHistory(prev => [...prev, { sender: "SYSTEM", text: `✅ MERGE COMPLETE. [${data.nodes_extracted} ENTITIES]` }]);
+        const newData = await fetch('http://127.0.0.1:8000/graph-data').then(r => r.json());
+        setGraphData(newData);
+        setSelectedNodes(new Set());
       } else {
-        setChatHistory(prev => [...prev, { sender: "System", text: `❌ Error: ${data.message}` }]);
+        setChatHistory(prev => [...prev, { sender: "SYSTEM", text: "❌ DATA CORRUPTED." }]);
       }
-    } catch (err) {
-      console.error(err);
-      setChatHistory(prev => [...prev, { sender: "System", text: "❌ Upload Failed." }]);
-    }
+    } catch { setChatHistory(prev => [...prev, { sender: "SYSTEM", text: "❌ UPLOAD FAILED." }]); }
     setIsUploading(false);
   };
 
-  const handleNodeClick = (node) => {
-    setSelectedNode(node);
-    const distance = 40;
-    const distRatio = 1 + distance/Math.hypot(node.x, node.y, node.z);
-    fgRef.current.cameraPosition({ x: node.x * distRatio, y: node.y * distRatio, z: node.z * distRatio }, node, 2000);
-  };
-
   return (
-    <div style={{ width: "100vw", height: "100vh", background: "#050505", position: "relative", overflow: "hidden", fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif" }}>
-      
+    <div style={{ 
+      width: "100vw", height: "100vh", 
+      backgroundColor: '#050510', 
+      backgroundImage: `radial-gradient(circle at 50% 50%, rgba(5, 217, 232, 0.1) 0%, transparent 50%), linear-gradient(0deg, rgba(0,0,0,1) 0%, rgba(10,15,30,1) 100%)`,
+      position: "relative", overflow: "hidden", fontFamily: "'Rajdhani', sans-serif", color: '#fff' 
+    }}>
+      <div style={{
+        position: 'absolute', top: 0, left: 0, width: '100%', height: '100%',
+        background: 'linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06))',
+        backgroundSize: '100% 2px, 3px 100%', pointerEvents: 'none', zIndex: 5
+      }}></div>
+
       <ForceGraph3D
+        key={graphData.nodes.length}
         ref={fgRef}
         graphData={graphData}
         nodeLabel="id"
-        nodeAutoColorBy="group"
-        linkDirectionalParticles={2}
-        linkDirectionalParticleSpeed={0.005}
-        backgroundColor="#050505"
+        nodeColor={getNodeColor}
+        linkColor={link => (selectedNodes.has(link.source.id) && selectedNodes.has(link.target.id) ? '#00FF00' : '#05D9E8')}
+        linkOpacity={0.2}
+        linkWidth={link => (selectedNodes.has(link.source.id) && selectedNodes.has(link.target.id) ? 3 : 1)}
+        linkDirectionalParticles={link => (selectedNodes.has(link.source.id) && selectedNodes.has(link.target.id) ? 5 : 0)}
+        linkDirectionalParticleSpeed={0.02}
+        nodeRelSize={7}
         onNodeClick={handleNodeClick}
-        nodeRelSize={6}
-        linkOpacity={0.3}
+        onNodeHover={setHoverNode}
+        backgroundColor="rgba(0,0,0,0)"
+        showNavInfo={false}
       />
 
-      <div style={{ position: 'absolute', top: 25, left: 25, pointerEvents: 'none', zIndex: 100 }}>
-        <div style={{ fontSize: '28px', fontWeight: '900', color: 'white', textShadow: '0 0 10px #00ff88' }}>
-          GRAPH<span style={{color: '#00ff88'}}>MIND</span>
+      <motion.div 
+        initial={{ y: -100 }} animate={{ y: 0 }} transition={{ duration: 0.8 }}
+        style={{ 
+          position: 'absolute', top: 0, left: 0, width: '100%', height: '70px', 
+          ...styles.glass, borderBottom: '1px solid #05D9E8', display: 'flex', alignItems: 'center', padding: '0 40px',
+          justifyContent: 'space-between', zIndex: 10, boxSizing: 'border-box'
+        }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '25px' }}>
+           <h1 style={{ margin: 0, fontSize: '28px', fontFamily: "'Orbitron', sans-serif", letterSpacing: '4px', ...styles.glowText }}>
+             NEXUS-GraphRAG <span style={{ color: '#05D9E8', fontSize: '12px' }}>// OSINT CORE</span>
+           </h1>
+           <div style={{ height: '25px', width: '1px', background: '#333' }}></div>
+           <div style={{ fontSize: '12px', color: '#aaa', ...styles.terminalFont }}>INTELLIGENCE ANALYTICS TERMINAL</div>
         </div>
-        <div style={{ fontSize: '10px', color: '#00ff88', marginTop: '5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{width: '8px', height: '8px', background: isUploading ? '#ffaa00' : '#00ff88', borderRadius: '50%', boxShadow: '0 0 5px #00ff88'}}></span>
-          {isUploading ? "READING PDF..." : "SYSTEM OPERATIONAL"}
-        </div>
-      </div>
-
-      <div style={{ position: 'absolute', top: 25, right: 30, zIndex: 100 }}>
-        <input type="file" ref={fileInputRef} style={{display: 'none'}} accept=".pdf" onChange={handleFileUpload} />
-        <button 
-          onClick={() => fileInputRef.current.click()}
-          disabled={isUploading}
-          style={{
-            background: isUploading ? 'rgba(255, 170, 0, 0.2)' : 'rgba(0, 255, 136, 0.1)',
-            border: `1px solid ${isUploading ? '#ffaa00' : '#00ff88'}`,
-            color: isUploading ? '#ffaa00' : '#00ff88',
-            padding: '10px 20px', borderRadius: '5px', cursor: 'pointer', fontWeight: 'bold',
-            backdropFilter: 'blur(5px)', transition: 'all 0.3s'
-          }}
-        >
-          {isUploading ? "⚡ PROCESSING..." : "📄 UPLOAD PDF"}
-        </button>
-      </div>
-
-      {selectedNode && (
-        <div style={{ position: 'absolute', top: 100, left: 25, width: '280px', background: 'rgba(0, 20, 40, 0.7)', borderLeft: '4px solid #00ff88', backdropFilter: 'blur(10px)', padding: '25px', color: 'white', borderRadius: '0 12px 12px 0' }}>
-          <div style={{fontSize: '10px', color: '#00ff88', letterSpacing: '1px', marginBottom: '10px'}}>TARGET ACQUIRED</div>
-          <h2 style={{margin: '0 0 15px 0', fontSize: '22px'}}>{selectedNode.id}</h2>
-          <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px'}}>
-            <div style={{background: 'rgba(255,255,255,0.05)', padding: '10px', borderRadius: '5px'}}>
-              <div style={{fontSize: '9px', color: '#aaa'}}>GROUP</div>
-              <div style={{fontWeight: 'bold', color: '#00aaff'}}>{selectedNode.group}</div>
+        <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
+            <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: '10px', color: '#aaa' }}>SYSTEM STATUS</div>
+                <div style={{ fontSize: '14px', color: '#00FF00', fontWeight: 'bold' }}>ONLINE</div>
             </div>
-            <div style={{background: 'rgba(255,255,255,0.05)', padding: '10px', borderRadius: '5px'}}>
-              <div style={{fontSize: '9px', color: '#aaa'}}>TYPE</div>
-              <div style={{fontWeight: 'bold', color: '#ff0088'}}>{selectedNode.type || "N/A"}</div>
-            </div>
-          </div>
+            <input type="file" ref={fileInputRef} style={{display: 'none'}} accept=".pdf" onChange={handleFileUpload} />
+            <button 
+              onClick={() => fileInputRef.current.click()}
+              disabled={isUploading}
+              style={{
+                background: isUploading ? '#FF2A6D' : 'rgba(5, 217, 232, 0.1)',
+                border: '1px solid #05D9E8', color: '#05D9E8', padding: '10px 30px',
+                fontFamily: "'Orbitron', sans-serif", fontSize: '12px', letterSpacing: '2px', cursor: 'pointer',
+                transition: 'all 0.3s'
+              }}
+            >
+              {isUploading ? "DECRYPTING..." : "INGEST DATA"}
+            </button>
         </div>
+      </motion.div>
+
+      <AnimatePresence>
+      {(selectedNodes.size > 0 || hoverNode) && (
+        <motion.div 
+          initial={{ x: -300, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -300, opacity: 0 }}
+          style={{ 
+            position: 'absolute', top: 100, left: 40, width: '280px', 
+            ...styles.glass, padding: '20px', borderRadius: '4px', zIndex: 10
+          }}>
+          {hoverNode && !selectedNodes.has(hoverNode.id) ? (
+            <>
+              <div style={{ fontSize: '10px', color: '#aaa', letterSpacing: '2px', marginBottom: '5px' }}>DETECTED OBJECT</div>
+              <div style={{ fontSize: '18px', color: '#fff', ...styles.glowText }}>{hoverNode.id}</div>
+              <div style={{ fontSize: '12px', color: '#05D9E8', marginTop: '5px' }}>TYPE: {hoverNode.group.toUpperCase()}</div>
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: '10px', color: '#05D9E8', letterSpacing: '2px', borderBottom: '1px solid rgba(5,217,232,0.3)', paddingBottom: '5px', marginBottom: '10px' }}>
+                LOCKED TARGETS [{selectedNodes.size}]
+              </div>
+              <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
+                {Array.from(selectedNodes).map(id => (
+                    <div key={id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '6px', ...styles.terminalFont }}>
+                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '180px' }}>{id}</span>
+                        <span style={{ color: '#00FF00' }}>[ON]</span>
+                    </div>
+                ))}
+              </div>
+              <div style={{ fontSize: '10px', color: '#aaa', marginTop: '15px', fontStyle: 'italic' }}>Hold CTRL to multi-select</div>
+            </>
+          )}
+        </motion.div>
       )}
+      </AnimatePresence>
 
-      <div style={{ position: 'absolute', bottom: 30, right: 30, width: '420px', height: '600px', background: 'rgba(5, 10, 15, 0.85)', border: '1px solid rgba(0, 255, 136, 0.3)', borderRadius: '16px', backdropFilter: 'blur(16px)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <div style={{ padding: '20px', borderBottom: '1px solid rgba(0, 255, 136, 0.1)', color: '#00ff88', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between' }}>
-          <span>⚡ INTELLIGENCE FEED</span>
-          <span style={{fontSize: '10px', opacity: 0.7}}>V 1.0.9</span>
+      <motion.div 
+        initial={{ x: 500, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ duration: 1 }}
+        style={{ 
+          position: 'absolute', bottom: 40, right: 40, width: '400px', height: '60%', 
+          ...styles.glass, display: 'flex', flexDirection: 'column', zIndex: 10, borderRadius: '4px'
+        }}>
+        <div style={{ padding: '15px 20px', borderBottom: '1px solid rgba(5, 217, 232, 0.3)', background: 'rgba(5, 217, 232, 0.05)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span style={{ fontFamily: "'Orbitron', sans-serif", color: '#fff', letterSpacing: '2px', fontSize: '12px' }}>INTELLIGENCE LOG</span>
+          <div style={{ width: '6px', height: '6px', background: '#00FF00', borderRadius: '50%', boxShadow: '0 0 8px #00FF00' }}></div>
         </div>
-
-        <div style={{ flexGrow: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+        <div style={{ flexGrow: 1, overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '15px' }}>
           {chatHistory.map((msg, idx) => (
-            <div key={idx} style={{ alignSelf: msg.sender === "User" ? "flex-end" : "flex-start", maxWidth: '90%' }}>
-              <div style={{ fontSize: '10px', color: msg.sender === "User" ? '#00aaff' : '#00ff88', marginBottom: '4px', textAlign: msg.sender === "User" ? 'right' : 'left', fontWeight: 'bold' }}>{msg.sender.toUpperCase()}</div>
-              <div style={{ background: msg.sender === "User" ? 'rgba(0, 170, 255, 0.2)' : 'rgba(255, 255, 255, 0.05)', border: msg.sender === "User" ? '1px solid rgba(0, 170, 255, 0.3)' : '1px solid rgba(255, 255, 255, 0.1)', padding: '12px 16px', borderRadius: '12px', color: '#e0e0e0', fontSize: '14px', lineHeight: '1.6' }}>
-                <ReactMarkdown components={{strong: ({...props}) => <span style={{color: '#fff', fontWeight: '900'}} {...props} />}}>{msg.text}</ReactMarkdown>
-                {msg.thought && (
-                  <div style={{marginTop: '10px', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '8px'}}>
-                    <div onClick={() => setExpandedThoughts(p => ({...p, [idx]: !p[idx]}))} style={{fontSize: '11px', color: '#888', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px'}}><span>{expandedThoughts[idx] ? "▼ Hide Reasoning" : "▶ Show Neural Process"}</span></div>
-                    {expandedThoughts[idx] && <div style={{marginTop: '8px', padding: '10px', background: 'rgba(0,0,0,0.3)', borderRadius: '6px', fontSize: '12px', color: '#aaa', fontStyle: 'italic', borderLeft: '2px solid #444'}}>{msg.thought}</div>}
-                  </div>
-                )}
+            <div key={idx} style={{ alignSelf: msg.sender === "USER" ? "flex-end" : "flex-start", maxWidth: '90%' }}>
+              <div style={{ fontSize: '10px', color: msg.sender === "USER" ? '#05D9E8' : '#FF2A6D', marginBottom: '2px', ...styles.terminalFont }}>
+                 {msg.sender === "USER" ? ">> OPERATOR" : ">> SYSTEM AI"}
+              </div>
+              <div style={{ background: msg.sender === "USER" ? 'rgba(5, 217, 232, 0.1)' : 'rgba(255, 42, 109, 0.05)', borderLeft: `2px solid ${msg.sender === "USER" ? '#05D9E8' : '#FF2A6D'}`, padding: '10px 14px', color: '#ddd', fontSize: '13px', lineHeight: '1.5' }}>
+                <ReactMarkdown>{msg.text}</ReactMarkdown>
               </div>
             </div>
           ))}
-          {isLoading && <div style={{ alignSelf: 'flex-start', padding: '10px', color: '#00ff88', fontSize: '12px' }}>⚡ AI Thinking...</div>}
+          {isLoading && <div style={{ color: '#05D9E8', fontSize: '12px', paddingLeft: '10px', ...styles.terminalFont }}>_PROCESSING QUERY...</div>}
           <div ref={chatEndRef} />
         </div>
-
-        <div style={{ padding: '20px', background: 'rgba(0,0,0,0.4)', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-          <div style={{ display: 'flex', gap: '10px', background: 'rgba(0,0,0,0.5)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '30px', padding: '8px 8px 8px 20px' }}>
-            <input style={{ flexGrow: 1, background: 'transparent', border: 'none', color: 'white', fontSize: '14px', outline: 'none' }} value={chatMessage} onChange={(e) => setChatMessage(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleChat()} placeholder="Ask GraphMind..." />
-            <button onClick={handleChat} style={{ background: '#00ff88', border: 'none', borderRadius: '50%', width: '35px', height: '35px', cursor: 'pointer' }}>➤</button>
+        <div style={{ padding: '20px', borderTop: '1px solid rgba(5, 217, 232, 0.3)' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <span style={{ color: '#05D9E8', fontSize: '18px' }}>›</span>
+            <input style={{ flexGrow: 1, background: 'transparent', border: 'none', color: '#fff', outline: 'none', fontFamily: 'Rajdhani, sans-serif', fontSize: '16px' }} value={chatMessage} onChange={(e) => setChatMessage(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleChat()} placeholder="Enter command..." autoComplete="off" />
           </div>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }
